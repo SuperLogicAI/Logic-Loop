@@ -4,6 +4,21 @@ use std::time::{Duration, Instant};
 
 const EXTRACTOR_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Write the prompt and close stdin. A CLI that exits before reading it
+/// fails the write; kill and reap it here, or the early return drops an
+/// unreaped `Child` (Plan 069 revision 7: 32 zombies in 14 days).
+fn feed_stdin(child: &mut Child, prompt: &str, label: &str) -> Result<(), String> {
+    let written = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(prompt.as_bytes()).map_err(|e| format!("{label} stdin: {e}")),
+        None => Err(format!("{label}: no stdin")),
+    };
+    if written.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    written
+}
+
 fn wait_with_timeout(mut child: Child, label: &str) -> Result<Output, String> {
     let stdout_thread = child.stdout.take().map(|mut pipe| {
         std::thread::spawn(move || {
@@ -284,12 +299,7 @@ fn run_extractor_blocking(
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("codex spawn: {e}"))?;
-            child
-                .stdin
-                .take()
-                .ok_or("codex: no stdin")?
-                .write_all(prompt.as_bytes())
-                .map_err(|e| format!("codex stdin: {e}"))?;
+            feed_stdin(&mut child, &prompt, "codex")?;
             let out = wait_with_timeout(child, "codex")?;
             if !out.status.success() {
                 return Err(format!("codex exited {}", out.status));
@@ -307,12 +317,7 @@ fn run_extractor_blocking(
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("claude spawn: {e}"))?;
-            child
-                .stdin
-                .take()
-                .ok_or("claude: no stdin")?
-                .write_all(prompt.as_bytes())
-                .map_err(|e| format!("claude stdin: {e}"))?;
+            feed_stdin(&mut child, &prompt, "claude")?;
             let out = wait_with_timeout(child, "claude")?;
             if !out.status.success() {
                 return Err(format!("claude exited {}", out.status));
@@ -325,6 +330,17 @@ fn run_extractor_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_that_exits_before_reading_stdin_is_reaped_not_left_a_zombie() {
+        let mut child = Command::new("/usr/bin/true").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = child.id() as i32;
+        // 1 MB outruns the pipe buffer, so the write fails once `true` exits.
+        let err = feed_stdin(&mut child, &"x".repeat(1 << 20), "claude").unwrap_err();
+        assert!(err.starts_with("claude stdin:"), "{err}");
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "exited CLI left a zombie");
+    }
 
     #[test]
     fn codex_output_uses_only_the_final_agent_message() {

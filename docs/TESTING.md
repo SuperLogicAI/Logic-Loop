@@ -7178,3 +7178,138 @@ binary units (sizes in this section are decimal). 6 replaced by the row-level
 check. 7 passed for terminal output on the second run; hook exit codes were not
 checked directly. 8 not run. 9 passed. 10 passed; the `Not now` snooze was not
 exercised on the installed app.
+
+## Phase 69 — Stop slow leaks in a long-running app
+
+Plan: `plans/069-uptime-hygiene.md`. Machine-verified: `cargo test --lib`
+(reader tests unchanged, plus idle/resume/gone loop tests and a unix reap test),
+`npm run payload-trim:check`, and a read-only reader comparison on an APFS
+clone of the maintainer database (2026-11-15, `node:sqlite` under `tsx`, real
+`listToolEvents` behind a stubbed Tauri IPC, real `summarizeDelta` and
+`groupIterations`, counts only): last 14 days, 113 sessions, 11,145
+`hook:PostToolUse` rows, 5,128 changed, 525.5 MB to 28.9 MB. `listToolEvents`
+differs only in `detail` on 603 rows, each one a `command` over 2,000 chars with
+no `file_path` (0 unexplained). `summarizeDelta` and `groupIterations`: 0
+sessions differ.
+
+On the installed app, with `<pid>` from
+`pgrep -a -f "Logic Loop.app/Contents/MacOS/app"`:
+The `-a` includes ancestors: Logic Loop is the shell's ancestor inside an app tab.
+
+Installed-app first reading (2026-11-15 HST, commit `11f0748`, PR #102):
+binary modified 05:14:07, after commit 04:23:27; process 99734 started
+05:14:59. Baseline uptime 00:02:13: 0 zombies, 0 `.jsonl` handles,
+73 lines from `ps -M | wc -l`, 15 `ptmx` handles. Repeated at 00:02:49:
+0 zombies, 0 `.jsonl` handles, 72 thread-count lines, 15 `ptmx` handles.
+Initial sandbox-denied process readings were discarded; these readings used
+approved read-only process access. Database queries used SQLite `mode=ro`,
+counts/sizes only, with START = 2026-11-15 05:14:59 HST.
+
+Continuation after explicit limited-inspection authorization: computer use
+opened six owned plain-shell tabs total. The + control launches in home;
+each shell changed into `/private/tmp/logic-loop-phase69-tests` before its
+test commands. The fixture SessionStart later scoped its owned tab to that
+scratch project. No existing tab was explicitly selected or operated on;
+closing the final owned tabs automatically revealed the prior tab. No app
+quit/relaunch, Setup, hook toggle, Reclaim space, or settings changes.
+One accessibility New tab click timed out; a later state showed continuing
+updates and the visible control worked. This was not evidence of an app
+freeze. A stale-target action was rejected; a fresh tree established Home
+and allowed opening it without selecting an existing tab.
+
+Final reading at uptime 00:13:12: 0 zombies, 0 `.jsonl` handles, 71
+thread-count lines, 15 `ptmx` handles. All six owned tabs were closed;
+scratch directory and labeled append-only fixture rows remain. No
+screenshots saved to the repo.
+
+- [ ] **1.** After a day of normal use, `lsof -p <pid> | grep -c '\.jsonl'`
+  prints 0 or close to it, and the thread count (`ps -M -p <pid> | wc -l`) is
+  far below one per session seen. Baseline before Phase 69: 80 handles, 282
+  threads after 8 days 17 hours.
+  **Not yet observable:** first readings above look favorable, but uptime is
+  under 20 hours; the day-long behavior is unverified.
+- [x] **2.** Run `exit` in three shell tabs, restart one and close two.
+  `ps -axo ppid,stat | awk -v p=<pid> '$1==p && $2 ~ /Z/' | wc -l` prints 0.
+  Baseline: 22 after 8 days; 1 zombie with 3 live shells 80 minutes after a
+  relaunch. Zombies came from shells that exited on their own (revision 5).
+  **Pass (2026-11-15, `11f0748`):** three shells ran `exit`; after at
+  least 10 seconds, 0 zombies and 15 PTYs. Restarted the third dead tab;
+  `cd /private/tmp/logic-loop-phase69-tests && echo ok` visibly printed
+  `ok`. Closed all three; after 10 seconds, 0 zombies / 15 PTYs (baseline).
+  Opened two more shells, changed to scratch and closed both while live;
+  after 10 seconds, 0 zombies / 15 PTYs. Final cleanup count also 0 / 15.
+- [ ] **3.** Leave an agent session idle for over 30 minutes, then send a
+  prompt. Its decisions, work log line and re-entry brief appear as usual.
+  **Not yet observable:** passive gap query returned 0 sessions / 0
+  transcript rows after a qualifying gap. No interactive resume, decisions,
+  work log, or re-entry brief verified.
+- [ ] **4.** After a few days, daily `hook:PostToolUse` payload is a few MB:
+  `SELECT date(ts/1000,'unixepoch'), sum(length(payload_json))/1048576 FROM events WHERE type='hook:PostToolUse' GROUP BY 1 ORDER BY 1 DESC LIMIT 5`.
+  Baseline: about 35 MB a day.
+  **Not yet observable:** first reading since app start: 6 rows, 16 KiB
+  total (integer SQL result), max 5,360 characters, approximately 2.7 KiB
+  per row. Final reading at uptime 00:13:12: 67 rows / 187 KiB total /
+  max 10,404 characters, about 2.8 KiB per row; includes the three labeled
+  fixtures (including the intentionally preserved failure). Several days
+  of daily growth remain unverified.
+- [ ] **5.** The Accomplished panel, diff pop-out and since-you-left brief show
+  tool rows as before.
+  **Partial / not yet observable in full:** labeled synthetic session
+  `phase69-fixture-1794756403`, cwd `/private/tmp/logic-loop-phase69-tests`,
+  unique tool_use_ids. Used the documented authenticated localhost `/event`
+  method with Bearer auth and the owned shell's `X-Logic-Loop-Tab` tether;
+  token read locally and never printed. SessionStart and all three
+  PostToolUse requests returned 204. Read-only size query returned:
+  Read 2,483 (<5,000), long Bash 2,431 (<4,000), failed Bash 10,404
+  (>10,000): all storage thresholds pass. Inputs were exactly the specified
+  300,000-character Read content, 3,000-character command suffix and
+  10,000-character failure string.
+  Scratch side panel visibly showed `Read PHASE69-FIXTURE-big.txt`,
+  `Ran echo PHASE69-FIXTURE CCCCC...`, and `Ran false`, with ordinary tool
+  detail lines. Accomplished said 0 to review but displayed all three tool
+  rows. The long command detail was visually ellipsized; clicking its row
+  and detail did not expose the ending marker. `[+N chars not stored]`
+  therefore remains unverified in the UI. Diff pop-out and since-you-left
+  brief were not exercised by these Read/Bash fixtures. The synthetic
+  failure set the owned tab to error as expected. A pre-existing Claude
+  decision-extraction warning was visible before testing and left alone.
+- [x] **6.** The PR's `frontend` CI job runs `npm run build` and passes.
+  **Pass:** PR #102 head `11f07480eeeef3cc34c1dbfde72aad9531ba61d9`,
+  run `43724131854`, frontend job `132842242206` succeeded. Its log shows
+  `npm run build`, `tsc && vite build`, and successful Vite completion.
+  Oddity: macOS Rust passed, but Windows Rust failed in
+  `cargo clippy --all-targets -- -D warnings`; cause not investigated.
+
+Only this Phase 69 section was edited, left uncommitted. Phase acceptance
+remains the maintainer's; the installed-app pass is incomplete.
+
+**Revision 7 (2026-12-03): installed-app reading that led to it.** Build
+`11f0748`, process started 2026-11-19 08:19, read at 14 days 15 hours with
+20 live shells: 0 `.jsonl` handles; 60 `ptmx` handles (3 per live shell);
+214 threads; 33 zombies. `ps -o ucomm` on the zombies: 32 named for a Claude
+CLI version (`2.1.332`-`2.1.336`), 1 named `app` (source unknown, left
+alone). `sample <pid> 1`: 20 PTY readers, 20 writer waits, about 115 threads
+in `usage::read_loop` (63 sleeping, 28 waiting on a mutex, 23 in
+`getattrlist` under `discover_claude`). CPU 4-7% over five samples, RSS
+451 MB. Daily `hook:PostToolUse` 0.4-2.6 MB (check 4 trend favorable).
+Database queries were read-only, counts and payload keys only.
+
+Revision 7 unit checks: `cli_that_exits_before_reading_stdin_is_reaped_not_left_a_zombie`
+(fails with the `wait` removed), `parked_reader_resumes_only_after_growth_at_its_offset`
+(fails with the length guard removed),
+`main_reader_claims_only_its_own_root_and_never_a_parked_file` (fails with
+the root filter removed), `reader_step_reports_movement_and_status_changes_once`.
+The 30-minute park inside `read_loop` itself needs an `AppHandle` and is
+covered by manual check 7 only.
+
+After installing a build with revision 7:
+
+- [ ] **7.** After a day of use, `ps -M -p <pid> | wc -l` is roughly 70 plus
+  2 per open tab plus 1 per agent session active in the last 30 minutes,
+  not one per session or subagent seen. `sample <pid> 1 | grep -c read_loop`
+  stays small.
+- [ ] **8.** After a day of use, zombies named for a Claude CLI version stay
+  at 0: `ps -axo ppid,stat,ucomm | awk -v p=<pid> '$1==p && $2 ~ /Z/'`.
+- [ ] **9.** The token spend meter still fills for a session that was quiet
+  over 30 minutes and then resumed: same totals as before the gap plus the
+  new turn, with no doubled turn.

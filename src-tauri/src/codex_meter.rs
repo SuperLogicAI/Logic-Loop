@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -94,6 +94,13 @@ fn read_snapshot(session_id: &str) -> Result<Value, String> {
         .env("LOGIC_LOOP_TAB_ID", crate::ingest::EXTRACTOR_TETHER)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| format!("Codex app-server unavailable: {e}"))?;
+    // Any early `?` below would drop the child unreaped (Plan 069 revision 7).
+    let result = talk(&mut child, session_id);
+    if result.is_err() { let _ = child.kill(); let _ = child.wait(); }
+    result
+}
+
+fn talk(child: &mut Child, session_id: &str) -> Result<Value, String> {
     let stdout = child.stdout.take().ok_or("Codex stdout missing")?;
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
