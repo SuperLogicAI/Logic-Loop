@@ -1,8 +1,8 @@
 # Stop slow leaks in a long-running app
 
-Status: **BUILT 2026-11-15, awaiting `PHASE 69 ACCEPTED`.** Approved
-2026-11-15 (`PHASE 69 APPROVED`) with the four default decisions. Manual checks
-in docs/TESTING.md Phase 69 not yet run.
+Status: **BUILT 2026-11-15, revision 7 added 2026-12-03, awaiting
+`PHASE 69 ACCEPTED`.** Approved 2026-11-15 (`PHASE 69 APPROVED`) with the four
+default decisions. Manual checks in docs/TESTING.md Phase 69 partly run.
 
 Planned at `03b2063` (`main`). Source: the 2026-11-15 repo review, measured on
 the installed app after 8 days 17 hours of uptime.
@@ -40,6 +40,39 @@ migration, no new dependency, no prompt change.
    that path (`resumable`); a different path opens fresh at the end. Test
    `parked_reader_is_not_resumed_on_a_different_path` parks on A, resumes with
    B holding two lines, and sees none; with the guard removed it fails.
+7. **Installed-app findings (2026-12-03, folded in by the maintainer).** The
+   Phase 69 build (`11f0748`) after 14 days 15 hours of uptime, 20 live
+   shells: 0 `.jsonl` handles, PTY handles exactly 3 per live shell, but 214
+   threads and 33 zombies. Two leaks this plan did not cover, both fixed here:
+   - **Part E, extractor children.** 32 zombies have a Claude CLI version as
+     their process name (`2.1.332`–`2.1.336`), no tty, the app's process
+     group: `run_extractor`'s `claude -p`. `extractor.rs` writes the prompt
+     with `write_all(...)?` after `spawn()`; when the CLI exits before reading
+     stdin, the write fails and the `?` drops the `Child` unreaped. Success
+     and timeout already reap. Fix: on a stdin write failure, `kill` and
+     `wait` before returning the same error (claude and codex branches). The
+     same early-return shape in `codex_meter.rs` (`ok_or(...)?`,
+     `write_message(...)?` after spawn) gets the same treatment. Why the CLI
+     exits early is not known. One more zombie, named `app`, has no known
+     source and is left alone.
+   - **Part F, usage readers.** About 115 threads sit in `usage::read_loop`
+     (Plan 059): one polling thread per transcript and subagent file, alive
+     until app exit, a ceiling its own `ponytail:` comment named. Each Claude
+     main reader also called `discover_claude` every second for *every* root,
+     under the one `UsageState` lock, with filesystem calls inside it. In
+     the sample, 28 threads waited on that lock and 23 were in `getattrlist`.
+     Fix, same shape as Part A: a reader with no new bytes for 30 minutes
+     parks its state (offset, turns, status) and exits; discovery (every
+     15 s, and on each hook) resumes a parked file whose length differs from
+     its parked offset, at that offset, so nothing is re-read or re-emitted.
+     A parked path stays claimed, so discovery never starts a second reader
+     for it. A main reader now looks only for its own root's children, and
+     the directory scan runs outside the lock.
+   Checks: unit tests for the stdin failure (child reaped), the scoped claim
+   (root B's files untouched when A is scanned; a parked path not reclaimed),
+   and park/resume (no resume without growth; resumes at the parked offset).
+   Manual check 1 is re-run after a reinstall; check 2 gains the zombie count
+   for extractor children.
 
 ## Review of the build (2026-11-15, plan author)
 

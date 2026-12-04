@@ -1191,7 +1191,7 @@ fn git_pr_create_blocking(cwd: String, title: String, body: String) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::{
-        canon, codex_launch_prefix, reap_exited, PtySession, has_own_repo, is_codex_command, project_key, resolve_inside, resolve_spawn_cwd,
+        canon, codex_launch_prefix, has_own_repo, is_codex_command, project_key, resolve_inside, resolve_spawn_cwd,
         resume_command, spawn_ordered_writer, valid_resume_id, validate_project_dir, write_zsh_integration,
     };
     use crate::launch::{LaunchRegistry, Verdict};
@@ -1823,6 +1823,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shell_that_exits_by_itself_is_reaped_not_left_a_zombie() {
+        use super::{reap_exited, PtySession};
         use portable_pty::{native_pty_system, CommandBuilder, PtySize};
         let pair = native_pty_system()
             .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })

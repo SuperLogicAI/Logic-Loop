@@ -15,12 +15,14 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 const RESCAN: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_secs(1);
 const BATCH: usize = 500;
+/// A reader with no new bytes this long parks and exits (Plan 069 revision 7).
+const USAGE_IDLE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThreadMeta {
@@ -80,7 +82,21 @@ struct Inner {
     roots: HashMap<String, RootInfo>,
     index: HashMap<PathBuf, ThreadMeta>,
     not_rollouts: HashSet<PathBuf>,
+    /// Claimed files: a reader runs, or it is parked below. Never removed.
     readers: HashSet<PathBuf>,
+    // ponytail: a parked reader stays for the life of the app, about 100 bytes
+    // per file; drop entries for deleted files if that ever matters.
+    parked: HashMap<PathBuf, (ThreadMeta, ReaderState)>,
+}
+
+/// What a reader carries across a park, so a resume re-reads and re-emits
+/// nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ReaderState {
+    offset: u64,
+    recorded: bool,
+    turns: usize,
+    last_status: &'static str,
 }
 
 #[derive(Default)]
@@ -405,44 +421,69 @@ fn discovery_loop(app: AppHandle, rx: Receiver<()>) {
         if let Some(dir) = sessions_dir() {
             discover(&app, &dir);
         }
-        discover_claude(&app);
+        discover_claude(&app, None);
+        for (path, meta, st) in take_resumable(&app.state::<UsageState>().inner) {
+            spawn_reader(&app, path, meta, st);
+        }
     }
 }
 
-fn spawn_reader(app: &AppHandle, path: PathBuf, meta: ThreadMeta) {
+fn spawn_reader(app: &AppHandle, path: PathBuf, meta: ThreadMeta, st: ReaderState) {
     let app = app.clone();
-    // ponytail: one polling thread per transcript/rollout file, alive until app
-    // exit (same model as ingest's tailer); switch to notify/kqueue if counts grow.
-    std::thread::spawn(move || read_loop(app, path, meta));
+    // ponytail: one polling thread per active file; a quiet one parks after
+    // USAGE_IDLE and discovery resumes it. Switch to notify/kqueue if even the
+    // active count grows.
+    std::thread::spawn(move || read_loop(app, path, meta, st));
 }
 
 /// Claude: the main transcript plus whatever children exist now. Completed
 /// children (and ones whose Start hook was missed) are found by listing.
-fn discover_claude(app: &AppHandle) {
-    let state = app.state::<UsageState>();
-    let mut start = Vec::new();
-    {
-        let Ok(mut inner) = state.inner.lock() else { return };
-        let mains: Vec<(String, PathBuf)> = inner
+fn discover_claude(app: &AppHandle, only: Option<&str>) {
+    for (path, meta) in claim_claude(&app.state::<UsageState>().inner, only) {
+        spawn_reader(app, path, meta, ReaderState::default());
+    }
+}
+
+/// Claim the Claude files no reader owns yet, for one root or all of them.
+/// The directory scan runs outside the lock (Plan 069 revision 7: every main
+/// reader scanning every root under it each second stalled the others).
+fn claim_claude(inner: &Mutex<Inner>, only: Option<&str>) -> Vec<(PathBuf, ThreadMeta)> {
+    let mains: Vec<(String, PathBuf)> = {
+        let Ok(inner) = inner.lock() else { return Vec::new() };
+        inner
             .roots
             .iter()
+            .filter(|(root, _)| only.is_none_or(|o| o == root.as_str()))
             .filter_map(|(root, info)| info.transcript.clone().map(|t| (root.clone(), t)))
-            .collect();
-        for (root, main) in mains {
-            let mut files = vec![(main.clone(), ThreadMeta { agent: "claude", root: root.clone(), thread: root.clone(), kind: "main".into() })];
-            for (child, name) in claude_children(&main) {
-                files.push((child, ThreadMeta { agent: "claude", root: root.clone(), thread: name, kind: "subagent".into() }));
-            }
-            for (path, meta) in files {
-                if inner.readers.insert(path.clone()) {
-                    start.push((path, meta));
-                }
-            }
+            .collect()
+    };
+    let mut files = Vec::new();
+    for (root, main) in mains {
+        files.push((main.clone(), ThreadMeta { agent: "claude", root: root.clone(), thread: root.clone(), kind: "main".into() }));
+        for (child, name) in claude_children(&main) {
+            files.push((child, ThreadMeta { agent: "claude", root: root.clone(), thread: name, kind: "subagent".into() }));
         }
     }
-    for (path, meta) in start {
-        spawn_reader(app, path, meta);
-    }
+    let Ok(mut inner) = inner.lock() else { return Vec::new() };
+    files.into_iter().filter(|(path, _)| inner.readers.insert(path.clone())).collect()
+}
+
+/// Parked files whose length moved off their parked offset, removed from
+/// `parked`. They stay claimed, so the caller must start their readers.
+// ponytail: a file ending in a partial line resumes every RESCAN and parks
+// again after USAGE_IDLE; one thread at most, as before this revision.
+fn take_resumable(inner: &Mutex<Inner>) -> Vec<(PathBuf, ThreadMeta, ReaderState)> {
+    let parked: Vec<(PathBuf, u64)> = match inner.lock() {
+        Ok(inner) => inner.parked.iter().map(|(p, (_, st))| (p.clone(), st.offset)).collect(),
+        Err(_) => return Vec::new(),
+    };
+    let due: Vec<PathBuf> = parked
+        .into_iter()
+        .filter(|(p, offset)| std::fs::metadata(p).is_ok_and(|m| m.len() != *offset))
+        .map(|(p, _)| p)
+        .collect();
+    let Ok(mut inner) = inner.lock() else { return Vec::new() };
+    due.into_iter().filter_map(|p| inner.parked.remove(&p).map(|(meta, st)| (p, meta, st))).collect()
 }
 
 fn discover(app: &AppHandle, dir: &Path) {
@@ -483,7 +524,7 @@ fn discover(app: &AppHandle, dir: &Path) {
         }
     }
     for (path, meta) in start {
-        spawn_reader(app, path, meta);
+        spawn_reader(app, path, meta, ReaderState::default());
     }
 }
 
@@ -496,43 +537,54 @@ fn root_info(app: &AppHandle, root: &str) -> RootInfo {
         .unwrap_or_default()
 }
 
-fn read_loop(app: AppHandle, path: PathBuf, meta: ThreadMeta) {
-    let mut offset = 0u64; // backfill the whole file; INSERT OR IGNORE dedupes replays
-    let mut recorded = false;
-    let mut turns = 0usize;
-    let mut last_status = "";
+/// One scan from the reader's offset: new records, the status if it changed,
+/// and whether the offset moved.
+fn step(path: &Path, agent: &str, st: &mut ReaderState) -> (Vec<UsageRec>, Option<&'static str>, bool) {
+    let before = st.offset;
+    let (records, status) = match scan_from(path, st.offset, agent) {
+        Ok(out) => {
+            st.offset = out.end;
+            st.turns += out.turns;
+            if !out.records.is_empty() {
+                st.recorded = true;
+            }
+            let status = if st.recorded {
+                "recorded"
+            } else if st.turns > 0 {
+                "unsupported"
+            } else {
+                "pending"
+            };
+            (out.records, status)
+        }
+        Err(_) => (Vec::new(), "unreadable"),
+    };
+    let changed = (status != st.last_status).then(|| {
+        st.last_status = status;
+        status
+    });
+    (records, changed, st.offset != before)
+}
+
+/// Backfills from `st` (offset 0 for a new file; INSERT OR IGNORE dedupes
+/// replays), then polls until the file is quiet for USAGE_IDLE and parks.
+fn read_loop(app: AppHandle, path: PathBuf, meta: ThreadMeta, mut st: ReaderState) {
+    let mut quiet_since = Instant::now();
     loop {
         let info = root_info(&app, &meta.root);
-        // A Claude main transcript checks for new children every pass, so a
-        // child's spend shows within a second of its file appearing.
+        // A Claude main transcript checks for its own new children every
+        // pass, so a child's spend shows within a second of its file appearing.
         if meta.agent == "claude" && meta.kind == "main" {
-            discover_claude(&app);
+            discover_claude(&app, Some(&meta.root));
         }
-        let status = match scan_from(&path, offset, meta.agent) {
-            Ok(out) => {
-                offset = out.end;
-                turns += out.turns;
-                if !out.records.is_empty() {
-                    recorded = true;
-                    for chunk in out.records.chunks(BATCH) {
-                        let _ = app.emit(
-                            "usage://records",
-                            RecordBatch { tab_id: info.tab_id.clone(), project_key: info.project_key.clone(), records: chunk.to_vec() },
-                        );
-                    }
-                }
-                if recorded {
-                    "recorded"
-                } else if turns > 0 {
-                    "unsupported"
-                } else {
-                    "pending"
-                }
-            }
-            Err(_) => "unreadable",
-        };
-        if status != last_status {
-            last_status = status;
+        let (records, changed, moved) = step(&path, meta.agent, &mut st);
+        for chunk in records.chunks(BATCH) {
+            let _ = app.emit(
+                "usage://records",
+                RecordBatch { tab_id: info.tab_id.clone(), project_key: info.project_key.clone(), records: chunk.to_vec() },
+            );
+        }
+        if let Some(status) = changed {
             let _ = app.emit(
                 "usage://thread",
                 ThreadHealth {
@@ -545,6 +597,14 @@ fn read_loop(app: AppHandle, path: PathBuf, meta: ThreadMeta) {
                     status,
                 },
             );
+        }
+        if moved {
+            quiet_since = Instant::now();
+        } else if quiet_since.elapsed() >= USAGE_IDLE {
+            if let Ok(mut inner) = app.state::<UsageState>().inner.lock() {
+                inner.parked.insert(path, (meta, st));
+                return;
+            }
         }
         std::thread::sleep(POLL);
     }
@@ -698,5 +758,72 @@ mod tests {
         assert!(!claude_main_ok(&outside, &projects, "elsewhere"));
         let kids: Vec<String> = claude_children(&main).into_iter().map(|(_, n)| n).collect();
         assert_eq!(kids, vec!["agent-a1".to_string()]);
+    }
+
+    #[test]
+    fn reader_step_reports_movement_and_status_changes_once() {
+        let d = tmp("step");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("rollout.jsonl");
+        std::fs::write(&f, format!("{}\n", rec("T1", "r1", "2026-10-07T18:15:11.292Z", 10, 2, 3))).unwrap();
+        let mut st = ReaderState::default();
+        let (recs, changed, moved) = step(&f, "codex", &mut st);
+        assert_eq!((recs.len(), changed, moved), (1, Some("recorded"), true));
+        let (recs, changed, moved) = step(&f, "codex", &mut st);
+        assert_eq!((recs.len(), changed, moved), (0, None, false), "a quiet file must read as quiet");
+        let mut file = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+        writeln!(file, "{}", rec("T1", "r2", "2026-10-07T18:15:12.292Z", 10, 2, 3)).unwrap();
+        let (recs, changed, moved) = step(&f, "codex", &mut st);
+        assert_eq!((recs.len(), changed, moved), (1, None, true));
+    }
+
+    #[test]
+    fn parked_reader_resumes_only_after_growth_at_its_offset() {
+        let d = tmp("park");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("rollout.jsonl");
+        std::fs::write(&f, "{}\n").unwrap();
+        let meta = ThreadMeta { agent: "codex", root: "R".into(), thread: "R".into(), kind: "main".into() };
+        let st = ReaderState { offset: 3, recorded: true, turns: 2, last_status: "recorded" };
+        let inner = Mutex::new(Inner::default());
+        {
+            let mut i = inner.lock().unwrap();
+            i.readers.insert(f.clone());
+            i.parked.insert(f.clone(), (meta.clone(), st.clone()));
+        }
+        assert!(take_resumable(&inner).is_empty(), "no growth, no resume");
+        std::fs::write(&f, "{}\n{}\n").unwrap();
+        assert_eq!(take_resumable(&inner), vec![(f.clone(), meta, st)]);
+        let i = inner.lock().unwrap();
+        assert!(i.parked.is_empty() && i.readers.contains(&f), "resumed file stays claimed");
+    }
+
+    #[test]
+    fn main_reader_claims_only_its_own_root_and_never_a_parked_file() {
+        let d = tmp("claim");
+        let session = d.join("projects").join("-proj");
+        for root in ["A", "B"] {
+            std::fs::create_dir_all(session.join(root).join("subagents")).unwrap();
+            std::fs::write(session.join(format!("{root}.jsonl")), "").unwrap();
+            std::fs::write(session.join(format!("{root}/subagents/agent-{root}1.jsonl")), "").unwrap();
+        }
+        let inner = Mutex::new(Inner::default());
+        {
+            let mut i = inner.lock().unwrap();
+            for root in ["A", "B"] {
+                let info = i.roots.entry(root.into()).or_default();
+                info.transcript = Some(session.join(format!("{root}.jsonl")));
+            }
+        }
+        let roots = |v: Vec<(PathBuf, ThreadMeta)>| {
+            let mut r: Vec<String> = v.into_iter().map(|(_, m)| format!("{}:{}", m.root, m.thread)).collect();
+            r.sort();
+            r
+        };
+        assert_eq!(roots(claim_claude(&inner, Some("A"))), vec!["A:A", "A:agent-A1"]);
+        assert_eq!(roots(claim_claude(&inner, None)), vec!["B:B", "B:agent-B1"], "A's files already claimed");
+        std::fs::write(session.join("A/subagents/agent-A2.jsonl"), "").unwrap();
+        assert_eq!(roots(claim_claude(&inner, Some("B"))), Vec::<String>::new(), "B's scan never claims A's child");
+        assert_eq!(roots(claim_claude(&inner, Some("A"))), vec!["A:agent-A2"]);
     }
 }

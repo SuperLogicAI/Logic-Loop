@@ -568,3 +568,16 @@ fix is ever reverted or bypassed. Referenced from CLAUDE.md.
   fresh at the end, never replaying a file. `TranscriptReader` holds no file handle: each 500 ms poll opens its
   own. Don't add a long-lived handle back — one per session ever seen walked
   the app toward the 256 fd soft limit after a week of uptime.
+- **A spawned child must be reaped on every early return (Plan 069 rev. 7).**
+  Rust's `Child` does not wait on drop. A `?` between `spawn()` and the
+  final `wait` (a stdin write that fails because the CLI already exited, an
+  `ok_or` on a pipe) leaves a zombie per call: 32 `claude -p` extractor
+  zombies in 14 days. Feed stdin through `extractor::feed_stdin`, or wrap the
+  post-spawn body as `codex_meter::talk` does, killing and waiting on `Err`.
+- **Usage readers park when quiet (Plan 069 rev. 7).** A `usage::read_loop`
+  with no new bytes for 30 minutes parks its offset/turns/status in
+  `Inner.parked` and exits; the path stays in `readers`, and discovery (15 s,
+  or a hook's poke) resumes it only when the file length moves. Don't scan
+  every root from inside a reader: `claim_claude` takes `only` for that, and
+  keeps directory scans outside the `UsageState` lock. The old shape held
+  about 115 threads after 14 days, 28 of them waiting on that lock.

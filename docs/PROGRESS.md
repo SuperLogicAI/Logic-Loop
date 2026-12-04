@@ -1405,5 +1405,19 @@ unchanged, 5 new; the R1 and R2 tests each shown failing with their fix
 removed), `cargo clippy --all-targets -- -D warnings`,
 `git diff --check`. Read-only reader comparison on an APFS clone, last 14 days:
 11,145 rows, 525.5 MB to 28.9 MB; the only reader difference is `detail` on 603
-long-command rows (docs/TESTING.md). Installed-app manual checks 1–6 not yet
-run. Awaiting **PHASE 69 ACCEPTED**.
+long-command rows (docs/TESTING.md). Installed-app checks 2 and 6 passed
+2026-11-15; 1, 3, 4 and 5 partly observed.
+
+**Revision 7 (2026-12-03, folded in by the maintainer).** After 14 days of
+uptime the installed build held 33 zombies and 214 threads. 32 zombies were
+extractor `claude -p` children dropped unreaped when the prompt write failed;
+about 115 threads were Plan 059 usage readers, one per file ever seen, each
+Claude main reader scanning every root under one lock each second. Fixed:
+`extractor::feed_stdin` and `codex_meter::talk` kill and reap on error; usage
+readers park after 30 quiet minutes and resume at their offset when the file
+grows; a main reader claims only its own root's children, scanning outside the
+lock. Verification: `npm run check`, `npx tsc --noEmit`, `npm run build`,
+`cargo test --lib` (204 passed, 1 ignored; 4 new, 3 shown failing with their
+fix removed), `cargo clippy --all-targets -- -D warnings`, `git diff --check`
+on unstaged changes. Installed-app checks 7-9 need a reinstall. Awaiting
+**PHASE 69 ACCEPTED**.
