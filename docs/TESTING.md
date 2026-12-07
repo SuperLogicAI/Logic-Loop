@@ -7304,12 +7304,50 @@ covered by manual check 7 only.
 
 After installing a build with revision 7:
 
-- [ ] **7.** After a day of use, `ps -M -p <pid> | wc -l` is roughly 70 plus
+- [x] **7.** After a day of use, `ps -M -p <pid> | wc -l` is roughly 70 plus
   2 per open tab plus 1 per agent session active in the last 30 minutes,
   not one per session or subagent seen. `sample <pid> 1 | grep -c read_loop`
-  stays small.
-- [ ] **8.** After a day of use, zombies named for a Claude CLI version stay
+  stays small. Compare readings at similar levels of tab and agent activity.
+- [x] **8.** After a day of use, zombies named for a Claude CLI version stay
   at 0: `ps -axo ppid,stat,ucomm | awk -v p=<pid> '$1==p && $2 ~ /Z/'`.
-- [ ] **9.** The token spend meter still fills for a session that was quiet
+  Note whether any Claude extractor runs failed during the observation period.
+  A quiet day gives limited coverage of the failed-child reap path.
+- [x] **9.** The token spend meter still fills for a session that was quiet
   over 30 minutes and then resumed: same totals as before the gap plus the
   new turn, with no doubled turn.
+  **Pass (2026-12-04 HST, revision 7):** two prompts in the same Claude Code
+  2.1.336 scratch session, with no transcript growth for over 30 minutes
+  before resume. Immediately before sending the second prompt, the meter
+  showed 0 u/min and 41k total (40,851.00 effort units, one response).
+  After the reply, the meter showed 89k total (88,721.55 effort units).
+  The read-only database check matched both source transcript responses:
+  40,851.00 + 47,870.55, exactly one stored snapshot per response. The
+  responses were 30m 52.899s apart. The scratch tab was closed afterward.
+
+**Revision 7 launch baseline (2026-12-04 HST).** The installed executable
+matched the local release binary byte-for-byte. Both were built at 00:10:27,
+after branch head `6edc2e3` at 00:04:58. PID 89016 started at 00:10:30.
+At 2m 58s uptime, `ps -M | wc -l` returned 62, a one-second stack sample
+contained 6 `read_loop` lines, and the process had 0 zombie children. This
+is the baseline for checks 7 and 8. The one-day reading is due after
+2026-12-05 00:10:30 HST if the same process stays up.
+
+At 34m 31s uptime, the same process had 71 `ps -M` lines, 8 `read_loop`
+lines in the one-second sample, and 0 zombie children. Checks 7 and 8
+remain open for a full day of ordinary use.
+
+**Checks 7 and 8: pass (2026-12-07 HST, same PID 89016, uptime 3d 11h 10m).**
+Since launch: 12 sessions bound, 91 `hook:Stop` rows, 80 decisions stored
+(read-only counts). Reading: 55 `ps -M` lines; 2 `read_loop` lines in a
+one-second sample; 0 zombie children; 3 live shells with 9 `ptmx` handles;
+0 `.jsonl` handles; CPU 0-24% over three samples; RSS 390 MB. The 2026-12-03
+pre-fix reading was 214 threads, about 115 `read_loop` threads and 33
+zombies after 14 days with 20 shells. Coverage limits: 3 open tabs against
+20 then, so the two readings are not at the same tab load; the readers park
+by file activity, not tab count, so the `read_loop` drop holds regardless.
+How many extractor runs failed in this window is not recorded, so the
+failed-child reap path is covered by its unit test, not observed live.
+
+Local gates passed on macOS: `npm run check` (including the spend check),
+`npx tsc --noEmit`, `npm run build`, `cargo test --lib` (204 passed,
+1 ignored), and `cargo clippy --all-targets -- -D warnings`.
