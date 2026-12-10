@@ -85,6 +85,7 @@ export function Terminal({ tab, visible, focused, paneOrder, splitOrientation, o
     const term = termRef.current;
     if (!term) return;
     const ptyId = tab.ptyId;
+    term.reset();
     const dataSub = term.onData((d) => {
       stampInput(tab.id, d);
       void ptyWrite(ptyId, d);
@@ -163,10 +164,7 @@ export function Terminal({ tab, visible, focused, paneOrder, splitOrientation, o
             <span>Process exited</span>
             <button
               className="rounded bg-zinc-600 px-4 py-1.5 text-sm hover:bg-zinc-500"
-              onClick={() => {
-                termRef.current?.reset();
-                onRestart(tab.id, tab.sessionId);
-              }}
+              onClick={() => onRestart(tab.id, tab.sessionId)}
             >
               {tab.sessionId ? "Re-enter" : "Restart"}
             </button>

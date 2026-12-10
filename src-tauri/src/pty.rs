@@ -158,13 +158,8 @@ pub fn canonicalize_cwd(path: String) -> String {
     canon(&path)
 }
 
-/// Strict counterpart to `canon`/`canonicalize_cwd`, used only by the Setup
-/// launch flow's folder picker. Every other caller (bookmarks, ghost-tab
-/// restore, `openTab`'s general spawn path) intentionally keeps `canon`'s
-/// silent fall-through — a bookmark pointing at a since-deleted folder must
-/// keep working, not start erroring. A freshly-picked project folder has no
-/// such excuse: a bad pick here should surface, not silently resolve to
-/// whatever `pty_spawn` falls back to when `cwd` isn't a directory.
+/// Validate a folder for Setup or Claude/Codex re-entry. Ordinary tabs and bookmarks
+/// keep `canon`'s fallback for folders that are gone.
 #[tauri::command]
 pub fn validate_project_dir(path: String) -> Result<String, String> {
     let resolved = canon(&path);
@@ -175,13 +170,7 @@ pub fn validate_project_dir(path: String) -> Result<String, String> {
     }
 }
 
-/// `pty_spawn`'s own cwd resolution: same silent-fallback shape as
-/// `validate_project_dir`'s doc comment describes, plus a `strict` mode for
-/// the same Setup launch flow — the folder was valid at pick time
-/// (`validate_project_dir`) but a spawn happens later, on click, and can
-/// race a `rm -rf` in between. `strict` is only ever true for that one
-/// caller; every other `pty_spawn` caller passes `false` and keeps landing
-/// wherever the shell's own default cwd is when the folder is gone.
+/// Recheck the folder at spawn time for callers that require an existing cwd.
 fn resolve_spawn_cwd(cwd: Option<String>, strict: bool) -> Result<Option<String>, String> {
     let Some(c) = cwd.map(|c| canon(&c)) else { return Ok(None) };
     if std::path::Path::new(&c).is_dir() {
@@ -276,7 +265,9 @@ fn valid_resume_id(sid: &str) -> bool {
 /// at the call site.
 fn resume_command(agent: Option<&str>, sid: &str, shell: &str, codex_launch: &str) -> String {
     match agent {
-        Some("codex") => format!("{codex_launch}codex --no-daemon resume {sid}; exec {shell} -l"),
+        Some("codex") => format!(
+            "{codex_launch}codex --no-daemon resume --cd \"$LOGIC_LOOP_RESUME_CWD\" {sid}; exec {shell} -l"
+        ),
         Some("antigravity") => format!("agy --conversation {sid}; exec {shell} -l"),
         Some("pi") => format!("pi --session {sid}; exec {shell} -l"),
         // `opencode`'s default (TUI) command accepts `-s <id>` directly,
@@ -450,13 +441,7 @@ pub fn pty_spawn(
     resume_session: Option<String>,
     resume_agent: Option<String>,
     launch_cmd: Option<String>,
-    // Setup's launch flow only (invariant carve-out documented on
-    // `validate_project_dir`): a folder picked, then deleted before Start is
-    // clicked, must surface an error instead of silently landing the new
-    // session somewhere else. Every other caller (bookmarks, ghost-tab
-    // restore, fan-out, `openTab`'s general path) omits this and keeps the
-    // existing silent fallback — a bookmark pointing at a since-deleted
-    // folder must keep working.
+    // Setup and Claude/Codex re-entry check that the folder still exists at spawn.
     strict_cwd: Option<bool>,
 ) -> Result<u32, String> {
     let cwd = resolve_spawn_cwd(cwd, strict_cwd.unwrap_or(false))?;
@@ -491,6 +476,8 @@ pub fn pty_spawn(
     // falls through to an interactive shell via the trailing `exec`.
     if let Some(sid) = resume_session.filter(|s| valid_resume_id(s)) {
         let codex_launch = if resume_agent.as_deref() == Some("codex") {
+            // Codex otherwise reuses the cwd from the saved thread.
+            cmd.env("LOGIC_LOOP_RESUME_CWD", cwd.clone().unwrap_or_else(crate::home::home_or_tmp));
             codex_launch_prefix(&state.launches, tab_id.as_deref(), id)
         } else {
             String::new()
@@ -1401,7 +1388,7 @@ mod tests {
     fn resume_command_selects_codex_syntax() {
         assert_eq!(
             resume_command(Some("codex"), "abc-123", "/bin/zsh", ""),
-            "codex --no-daemon resume abc-123; exec /bin/zsh -l"
+            "codex --no-daemon resume --cd \"$LOGIC_LOOP_RESUME_CWD\" abc-123; exec /bin/zsh -l"
         );
     }
 
@@ -1666,7 +1653,7 @@ mod tests {
         assert_eq!(codex_launch_prefix(&reg, Some("tab a;rm"), 4), "", "unsafe tab id never reaches the shell");
         assert_eq!(
             resume_command(Some("codex"), "abc-123", "/bin/zsh", &prefix),
-            format!("LOGIC_LOOP_TAB_ID=tab-a:{id} codex --no-daemon resume abc-123; exec /bin/zsh -l")
+            format!("LOGIC_LOOP_TAB_ID=tab-a:{id} codex --no-daemon resume --cd \"$LOGIC_LOOP_RESUME_CWD\" abc-123; exec /bin/zsh -l")
         );
     }
 

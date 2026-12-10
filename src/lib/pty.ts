@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
 
 // Turn provenance (Phase 15): module state, not React state, so a keystroke
 // never triggers a re-render — typing latency is the one thing this must not
@@ -30,8 +31,7 @@ export function ptySpawn(
   resumeSession?: string,
   launchCmd?: string,
   resumeAgent?: string,
-  // Setup's launch flow only — see `resolve_spawn_cwd` in pty.rs. Every
-  // other caller omits this and keeps the silent cwd fallback.
+  // Setup and Claude/Codex re-entry require the chosen folder to exist at spawn.
   strictCwd?: boolean
 ): Promise<number> {
   return invoke<number>("pty_spawn", {
@@ -62,12 +62,30 @@ export function canonicalizeCwd(path: string): Promise<string> {
   return invoke<string>("canonicalize_cwd", { path });
 }
 
-/** Strict counterpart to `canonicalizeCwd` for the Setup launch flow only —
- * rejects a missing/inaccessible/non-directory path instead of silently
- * resolving it, so a bad folder pick surfaces as an error rather than
- * falling back to wherever `pty_spawn` lands when `cwd` isn't a directory. */
+/** Resolve an existing directory for Setup or Claude/Codex re-entry. */
 export function validateProjectDir(path: string): Promise<string> {
   return invoke<string>("validate_project_dir", { path });
+}
+
+/** Agents whose Re-enter needs the project folder to exist. A Claude tab may
+ * carry no agent marker. Other adapters keep the silent cwd fallback. */
+export function resumeNeedsFolder(agent: string | undefined): boolean {
+  return agent === undefined || agent === "claude" || agent === "codex";
+}
+
+/** A saved cwd must be replaced explicitly if the folder moved: Codex sends
+ * no hooks from a missing folder, and Claude would resume in Home. */
+export async function resumeCwdOrPick(savedCwd: string | null): Promise<string | null> {
+  try {
+    return await validateProjectDir(savedCwd ?? "~");
+  } catch {
+    const picked = await openFolderDialog({
+      title: "Choose the project folder for this session",
+      directory: true,
+      multiple: false,
+    });
+    return typeof picked === "string" ? validateProjectDir(picked) : null;
+  }
 }
 
 /** Nearest enclosing git repo root — the project key panels query by. */
