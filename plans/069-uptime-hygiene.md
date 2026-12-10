@@ -1,8 +1,9 @@
 # Stop slow leaks in a long-running app
 
-Status: **BUILT 2026-11-15, revision 7 added 2026-12-03, awaiting
-`PHASE 69 ACCEPTED`.** Approved 2026-11-15 (`PHASE 69 APPROVED`) with the four
-default decisions. Manual checks in docs/TESTING.md Phase 69 partly run.
+Status: **ACCEPTED 2026-12-07 (`PHASE 69 ACCEPTED`).** Built 2026-11-15,
+revision 7 added 2026-12-03, merged as PR #102 on 2026-12-04. Approved
+2026-11-15 (`PHASE 69 APPROVED`) with the four default decisions. Manual check
+results and coverage limits in docs/TESTING.md Phase 69.
 
 Planned at `03b2063` (`main`). Source: the 2026-11-15 repo review, measured on
 the installed app after 8 days 17 hours of uptime.

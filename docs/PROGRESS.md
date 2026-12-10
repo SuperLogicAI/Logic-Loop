@@ -1419,5 +1419,14 @@ grows; a main reader claims only its own root's children, scanning outside the
 lock. Verification: `npm run check`, `npx tsc --noEmit`, `npm run build`,
 `cargo test --lib` (204 passed, 1 ignored; 4 new, 3 shown failing with their
 fix removed), `cargo clippy --all-targets -- -D warnings`, `git diff --check`
-on unstaged changes. Installed-app checks 7-9 need a reinstall. Awaiting
-**PHASE 69 ACCEPTED**.
+on unstaged changes. Merged as PR #102 (`4a7e2e0`) on 2026-12-04.
+
+Installed-app run of revision 7 (docs/TESTING.md): check 9 passed 2026-12-04
+(meter totals matched both responses across a 30m 53s gap, one snapshot
+each). Checks 7 and 8 passed 2026-12-07 at 3 days 11 hours of uptime:
+55 threads, 2 `read_loop` lines in a sample, 0 zombies, against 214 threads
+and 33 zombies before. Coverage limits: 3 open tabs rather than 20, and no
+observed extractor failure, so that reap path rests on its unit test.
+Checks 3 and 5 stayed partly observed.
+**PHASE 69 ACCEPTED** by the maintainer on 2026-12-07 with these recorded
+coverage limits.
