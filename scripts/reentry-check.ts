@@ -1,7 +1,8 @@
 // Self-check for re-entry's tether-keyed row shaping. Run: npm run reentry:check
 import { strict as assert } from "node:assert";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { latestPerTether } from "../src/lib/repo";
-import { restartSpawnCwd } from "../src/lib/pty";
+import { restartSpawnCwd, resumeCwdOrPick, resumeNeedsFolder } from "../src/lib/pty";
 
 const row = (
   tether: string,
@@ -120,5 +121,31 @@ assert.equal(restartSpawnCwd(subfolderTab, "s1"), "/Users/x/dev/repo/build", "re
 assert.equal(restartSpawnCwd(subfolderTab), "/Users/x/dev/repo", "a plain restart keeps the tab cwd");
 assert.equal(restartSpawnCwd({ cwd: "/Users/x/dev/repo" }, "s1"), "/Users/x/dev/repo", "legacy tab falls back to tab cwd");
 assert.equal(restartSpawnCwd({ cwd: "~" }, "s1"), null, "~ still means shell default");
+
+Object.defineProperty(globalThis, "window", { value: {} });
+let picked: string | null = "/fixture/moved folder";
+let dialogCount = 0;
+mockIPC((command, args) => {
+  if (command === "validate_project_dir") {
+    assert.ok(args && "path" in args);
+    if (args.path === "/fixture/missing") throw new Error("Folder missing");
+    return args.path;
+  }
+  assert.equal(command, "plugin:dialog|open");
+  dialogCount++;
+  return picked;
+});
+assert.equal(await resumeCwdOrPick("/fixture/existing"), "/fixture/existing");
+assert.equal(dialogCount, 0);
+assert.equal(await resumeCwdOrPick("/fixture/missing"), "/fixture/moved folder");
+assert.equal(dialogCount, 1);
+picked = "/fixture/missing";
+await assert.rejects(resumeCwdOrPick("/fixture/missing"), /Folder missing/);
+picked = null;
+assert.equal(await resumeCwdOrPick("/fixture/missing"), null);
+
+// A Claude tab may carry no agent marker; other adapters keep the fallback.
+for (const agent of [undefined, "claude", "codex"]) assert.equal(resumeNeedsFolder(agent), true);
+for (const agent of ["antigravity", "deepseek", "opencode", "pi"]) assert.equal(resumeNeedsFolder(agent), false);
 
 console.log("reentry-check: all assertions passed");

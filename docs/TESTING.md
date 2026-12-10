@@ -7359,3 +7359,66 @@ in the previous 30 minutes. Extractor failure counts remain unknown.
 Local gates passed on macOS: `npm run check` (including the spend check),
 `npx tsc --noEmit`, `npm run build`, `cargo test --lib` (204 passed,
 1 ignored), and `cargo clippy --all-targets -- -D warnings`.
+
+## Agent activity after moving a project (2026-12-10 HST)
+
+On the installed app with Codex CLI 0.174.0, a managed Re-enter launch
+carried its registered tether and ran from Home. The resumed thread kept
+its old working directory after the checkout moved. Turns completed, but
+there were no new hook rows for that session or launch. The same tab's
+prior launch recorded working, waiting, and idle transitions. Codex
+reported all nine Logic Loop hooks as enabled and trusted, and the
+authenticated ingest health check returned 204.
+
+An isolated Codex CLI with a localhost model fixture reproduced the
+missing hook delivery after moving its project. Explicit `resume --cd`
+delivered `SessionStart`, `UserPromptSubmit`, and `Stop` with the same
+test tether. The re-entry check covers an existing folder, selecting a
+moved folder, rejecting an invalid pick, and canceling.
+
+Local checks passed on macOS: `npm run check`, `npx tsc --noEmit`,
+`npm run build`, `cargo test --lib` (204 passed, 1 ignored), and
+`cargo clippy --all-targets -- -D warnings`.
+
+- [ ] In the rebuilt desktop app, Re-enter a Codex session whose original
+  folder moved. Cancel the folder picker once and confirm no terminal
+  starts. Re-enter again, pick the moved folder, and submit a prompt.
+  Confirm the same tab shows blue while working and green after the reply.
+
+Claude Re-enter had a related gap: a missing folder fell back to Home, so
+the panels would follow the wrong project. It now uses the same folder
+picker. With Claude Code 2.1.341, `claude -p --resume <id>` resumed a session
+after its folder was renamed. Its `SessionStart` hook named a transcript in
+the new project folder that did not exist; Claude kept writing to the old
+one, and `UserPromptSubmit` and `Stop` named that. From reading the code, the
+tailer and usage reader refuse the missing path and arm on the next hook, so
+a brief transcript warning at resume is possible. Interactive resume was not
+tested: in a folder Claude has not trusted, it stops at the trust prompt
+first, with "No, exit" selected.
+
+- [ ] In the rebuilt desktop app, Re-enter a Claude session whose original
+  folder moved. Pick the moved folder, accept Claude's trust prompt if it
+  appears, and submit a prompt. Confirm the conversation resumed, the tab
+  goes blue then green, the panels show the moved project, and any
+  transcript warning clears.
+
+**Claude hook and tab-state check (2026-12-10 HST).** Installed revision 7
+build, hooks since its 2026-12-04 launch, read-only. Replaying the stored
+hooks through `stateForHook` matched the recorded state for all 4,876
+tethered Claude hooks on bound sessions and all 97 Codex ones. Recorded
+Claude states: 3,838 working, 218 idle, 47 waiting. Four tethered rows from
+two unbound sessions set no state. A scratch `claude -p` session logged its
+own hooks beside the app's: every event Logic Loop subscribes to was stored,
+including `PostToolUseFailure`, `SubagentStart` and `SubagentStop`. Dot
+colors on screen were not checked.
+
+Known limits seen in that data, not changed here:
+
+- Green means the turn ended: 61 of 220 Claude Stops still listed a running
+  background shell or monitor.
+- Claude sends no hook on an interrupt, so the dot stays blue until the next
+  prompt, an idle reminder, or the three-minute stalled marker.
+- Claude reports failed commands through `PostToolUseFailure`, which sets no
+  state, so the red dot never appeared for Claude.
+- Claude's built-in `web-fetch` subagent sent no start or stop hook, so the
+  subagent badge misses it.

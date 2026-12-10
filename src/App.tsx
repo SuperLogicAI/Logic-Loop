@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { homeDir } from "@tauri-apps/api/path";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
   bindSession,
   sessionLaunchDecision,
@@ -70,6 +70,8 @@ import {
   ptyKillAll,
   ptySpawn,
   restartSpawnCwd,
+  resumeCwdOrPick,
+  resumeNeedsFolder,
 } from "./lib/pty";
 import { sanitizeSlug } from "./lib/worktree";
 import { isEditableShortcutTarget } from "./lib/shortcuts";
@@ -873,25 +875,32 @@ export default function App() {
     setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, status: "dead" as const } : t)));
   }, []);
 
+  const restartingTabsRef = useRef(new Set<string>());
   const restartTab = useCallback(async (tabId: string, resumeSessionId?: string) => {
     const tab = tabsRef.current.find((t) => t.id === tabId);
-    if (!tab) return;
-    // Same tether openTab already passes — without it a restarted tab respawns
-    // untethered and its next session binds by cwd fallback instead of tether.
-    // tab.agent (persisted with the binding for a ghost tab, tracked live
-    // otherwise) picks the resume syntax — see pty.rs's resume_command.
-    const ptyId = await ptySpawn(
-      restartSpawnCwd(tab, resumeSessionId),
-      80,
-      24,
-      tab.id,
-      resumeSessionId,
-      undefined,
-      tab.agent
-    );
-    setTabs((prev) =>
-      prev.map((t) => (t.id === tabId ? { ...t, ptyId, status: "live" as const } : t))
-    );
+    if (tab?.status !== "dead" || restartingTabsRef.current.has(tabId)) return;
+    restartingTabsRef.current.add(tabId);
+    try {
+      const needsFolder = !!resumeSessionId && resumeNeedsFolder(tab.agent);
+      const savedCwd = restartSpawnCwd(tab, resumeSessionId);
+      const cwd = needsFolder ? await resumeCwdOrPick(savedCwd) : savedCwd;
+      if (needsFolder && cwd === null) return;
+      if (!tabsRef.current.some((t) => t.id === tabId)) return;
+      // Keep the same tether so the resumed session's hooks find this tab.
+      const ptyId = await ptySpawn(cwd, 80, 24, tab.id, resumeSessionId, undefined, tab.agent, needsFolder);
+      if (!tabsRef.current.some((t) => t.id === tabId)) {
+        await ptyKill(ptyId);
+        return;
+      }
+      setTabs((prev) => prev.map((t) => t.id === tabId
+        ? { ...t, ptyId, status: "live" as const, resumeCwd: needsFolder && cwd ? cwd : t.resumeCwd }
+        : t
+      ));
+    } catch (error) {
+      await message(String(error), { title: "Could not restart the terminal", kind: "error" });
+    } finally {
+      restartingTabsRef.current.delete(tabId);
+    }
   }, []);
 
   const refreshBookmarks = useCallback(async () => {
