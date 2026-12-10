@@ -7348,6 +7348,14 @@ by file activity, not tab count, so the `read_loop` drop holds regardless.
 How many extractor runs failed in this window is not recorded, so the
 failed-child reap path is covered by its unit test, not observed live.
 
+**Checks 7 and 8 follow-up (2026-12-10 HST).** The same revision 7 build
+and PID 89016 had been up for 6d 6h 47m. It had 76 `ps -M` lines, 8
+usage-reader threads in a one-second sample, 18 `ptmx` handles, 0
+`.jsonl` handles, and 0 zombie children. Read-only counts since launch:
+30 session bindings, 230 `hook:Stop` rows, 221 stored decisions, and 40
+distinct threads with usage records. Four of those threads reported usage
+in the previous 30 minutes. Extractor failure counts remain unknown.
+
 Local gates passed on macOS: `npm run check` (including the spend check),
 `npx tsc --noEmit`, `npm run build`, `cargo test --lib` (204 passed,
 1 ignored), and `cargo clippy --all-targets -- -D warnings`.
