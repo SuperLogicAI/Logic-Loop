@@ -1940,7 +1940,7 @@ export function SidePanel({
             )}
             {resultsToReview.length > 0 && <p className="mb-2 text-zinc-500">Results are also closed by your next prompt.</p>}
             {toolEvents.length === 0 && resultsToReview.length === 0 && (
-              <p className="text-zinc-600">No tool activity recorded.</p>
+              <p className="text-zinc-600">No tool activity in the last 30 days.</p>
             )}
             <ul className="flex flex-col gap-1.5">
               {(showAllTools ? toolEvents : toolEvents.slice(0, ROW_CAP)).map((e) => (

@@ -140,3 +140,35 @@ fn transcript_cleanup_spares_other_rows_and_vacuums_through_a_pool() {
         std::fs::remove_dir_all(&dir).ok();
     });
 }
+
+#[test]
+fn tool_events_read_is_bounded_by_time() {
+    tauri::async_runtime::block_on(async {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
+            payload_json TEXT NOT NULL, ts INTEGER NOT NULL, dedupe_key TEXT);
+          INSERT INTO events (id, session_id, type, payload_json, ts) VALUES
+            (1,'s','hook:PostToolUse','{\"cwd\":\"/p\"}',99),
+            (2,'s','hook:PostToolUse','{\"cwd\":\"/p\"}',100),
+            (3,'s','hook:PostToolUse','{\"cwd\":\"/other\"}',101),
+            (4,'s','hook:Stop','{\"cwd\":\"/p\"}',102),
+            (5,'s','hook:PostToolUse','{\"cwd\":\"/p\"}',103),
+            (6,'s','hook:PostToolUse','{\"cwd\":\"/p\"}',104);")
+          .execute(&mut db).await.unwrap();
+        sqlx::raw_sql(crate::EVENTS_TYPE_INDEX_SQL).execute(&mut db).await.unwrap();
+        sqlx::raw_sql(crate::EVENTS_TS_INDEX_SQL).execute(&mut db).await.unwrap();
+        let sql = repo_sql("LIST_TOOL_EVENTS_SQL", '`');
+        for (limit, expected) in [(50_i64, vec![6_i64, 5, 2]), (2, vec![6, 5])] {
+            let rows = sqlx::query(&sql).bind("/p").bind(limit).bind(100_i64).fetch_all(&mut db).await.unwrap();
+            let ids: Vec<i64> = rows.iter().map(|row| row.get("id")).collect();
+            assert_eq!(ids, expected);
+        }
+        // The bound must limit the index range, not just filter rows already read.
+        let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .bind("/p").bind(50_i64).bind(100_i64).fetch_all(&mut db).await.unwrap();
+        assert!(
+            plan.iter().any(|row| row.get::<String, _>("detail").contains("idx_events_type_ts (type=? AND ts>?)")),
+            "listToolEvents no longer seeks by type and time"
+        );
+    });
+}

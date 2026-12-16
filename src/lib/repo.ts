@@ -275,14 +275,19 @@ export function basename(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 }
 
-/** Accomplished panel: recent tool uses for a project, straight off the events table. */
+/** Without the `ts` bound, a project with fewer than `limit` tool uses never
+ * fills the LIMIT, so every side-panel refresh parses every stored payload. */
+const TOOL_EVENTS_WINDOW_MS = 30 * 86_400_000;
+export const LIST_TOOL_EVENTS_SQL = `SELECT id, ts, session_id, payload_json FROM events
+     WHERE type = 'hook:PostToolUse' AND ts >= $3 AND json_extract(payload_json, '$.cwd') = $1
+     ORDER BY ts DESC LIMIT $2`;
+
+/** Accomplished panel: a project's tool uses from the last 30 days, straight off the events table. */
 export async function listToolEvents(cwd: string, limit = 50): Promise<ToolEvent[]> {
   const d = await getDb();
   const rows = await d.select<{ id: number; ts: number; session_id: string; payload_json: string }[]>(
-    `SELECT id, ts, session_id, payload_json FROM events
-     WHERE type = 'hook:PostToolUse' AND json_extract(payload_json, '$.cwd') = $1
-     ORDER BY ts DESC LIMIT $2`,
-    [cwd, limit]
+    LIST_TOOL_EVENTS_SQL,
+    [cwd, limit, Date.now() - TOOL_EVENTS_WINDOW_MS]
   );
   // Tools that write the file they name. A Read/Grep row also carries a
   // `file_path`, but there is no change to show for one — keeping the diffable
