@@ -49,6 +49,8 @@ assert.equal(contextFill(-3), 0);
 assert.equal(formatTokens(84000), "84k");
 assert.equal(formatTokens(258400), "258k");
 assert.equal(formatTokens(1_000_000), "1M");
+assert.equal(formatTokens(584_000_000), "584M");
+assert.equal(formatTokens(10_060_000_000), "10.1B");
 assert.equal(formatTokens(950), "950");
 
 console.log("context-meter-check: ok");

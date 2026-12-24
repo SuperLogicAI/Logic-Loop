@@ -27,7 +27,7 @@ import { parseLandingNoteMode } from "./landingMode";
 import { projectKeyOf } from "./pty";
 import { resolveHomeStartSurface } from "./dashboard";
 import { staleDecisionSql } from "./staleDecisions";
-import type { SubagentEventRow, UsageRow } from "./spend";
+import type { ProjectTokens, SubagentEventRow, UsageRow } from "./spend";
 import { RESULTS_TO_REVIEW_SQL, type ReviewResult } from "./reviewQueue";
 
 // The pending load, not the resolved handle: concurrent first callers used to
@@ -1425,6 +1425,29 @@ export async function usageRows(tether: string, sessionId: string | null): Promi
      ) WHERE rn = 1`,
     [tether, sessionId ?? ""]
   );
+}
+
+/** Plan 071: tokens over every recorded session, per project root folder;
+ * $1 = one project key, or NULL for all. Same latest-snapshot rule as
+ * `usageRows`. Reads the whole table, so never run it per usage update. */
+export const PROJECT_TOKENS_SQL = `SELECT project_key,
+       COUNT(DISTINCT root_session_id) AS sessions,
+       MIN(source_ts) AS since,
+       SUM(MAX(input - cache_read - cache_write, 0)) AS fresh,
+       SUM(cache_read) AS cache_read,
+       SUM(cache_write) AS cache_write,
+       SUM(output) AS output
+     FROM (
+       SELECT *, ROW_NUMBER() OVER (
+         PARTITION BY agent, thread_id, response_id ORDER BY source_ts DESC, source_offset DESC
+       ) AS rn
+       FROM usage_records
+       WHERE project_key IS NOT NULL AND ($1 IS NULL OR project_key = $1)
+     ) WHERE rn = 1
+     GROUP BY project_key`;
+
+export async function projectTokenTotals(projectKey: string | null = null): Promise<ProjectTokens[]> {
+  return (await getDb()).select<ProjectTokens[]>(PROJECT_TOKENS_SQL, [projectKey]);
 }
 
 export async function decisionsOpenedSince(cwd: string, since: number): Promise<Decision[]> {

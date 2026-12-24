@@ -1430,3 +1430,26 @@ observed extractor failure, so that reap path rests on its unit test.
 Checks 3 and 5 stayed partly observed.
 **PHASE 69 ACCEPTED** by the maintainer on 2026-12-07 with these recorded
 coverage limits.
+
+### Phase 71 — Total tokens per project (2026-12-15 → 2026-12-24)
+
+Plan: `plans/071-total-tokens.md`; **PHASE 71 APPROVED** by the maintainer
+2026-12-15, decisions 1-3 as recommended, built ahead of the Plan 070 draft.
+Built on `feat/phase-71-total-tokens`: raw token totals over every recorded
+Claude and Codex session, per project root folder, from `usage_records`. Shown
+in the Home header, on Home cards and in a "Total tokens" Overview section with
+the input, cache and output split. Home reads once per visit, not per usage
+update. No schema change, migration, Rust app code, prompt change or new
+dependency. Revisions 1 and 2 are in the plan.
+
+Verification: `npm run check`, `npx tsc --noEmit`, `npm run build`,
+`cargo test --lib` (206 passed, 1 ignored; the new test shown failing with the
+latest-snapshot filter removed), `cargo clippy --all-targets -- -D warnings`,
+`git diff --check`. The real function matched an independent sum for all 48
+recorded projects on the live database, read-only, in 171 ms. Both screens were
+rendered headlessly with fake data. All four installed-app checks passed
+2026-12-24 (docs/TESTING.md). Coverage limits: CPU was sampled for 15 seconds
+with one agent working, and a moved project folder counts as a new project, so
+its earlier tokens stay under the old path.
+**PHASE 71 ACCEPTED** by the maintainer on 2026-12-24 with these recorded
+coverage limits.

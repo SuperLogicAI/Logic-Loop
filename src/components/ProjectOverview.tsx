@@ -8,6 +8,8 @@ import { parseBoard, peekBoard, EXAMPLE_BOARD, type BoardStatus } from "../lib/b
 import { resolveAttentionRoute, type AttentionTabSnapshot } from "../lib/attention";
 import { type CopyUpdateData } from "./CopyUpdateModal";
 import { AgentSpendSection } from "./SpendMeter";
+import { formatTokens } from "../lib/contextMeter";
+import { totalTokens, type ProjectTokens } from "../lib/spend";
 import { OpenInEditor } from "./OpenInEditor";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { readMarkdown, writeMarkdown } from "../lib/markdownEditor";
@@ -74,6 +76,7 @@ interface OverviewValues {
   board: { state: "ready" | "missing"; cards: ReturnType<typeof parseBoard>; isExample: boolean };
   agentTime: ReturnType<typeof observedAgentTime>;
   humanTime: ReturnType<typeof humanTime> & { allTimeMs: number };
+  tokens: ProjectTokens | null;
   reentry: ReentryCandidate[];
 }
 
@@ -81,7 +84,7 @@ type OverviewReads = { [K in keyof OverviewValues]: ReadState<OverviewValues[K]>
 const loadingReads = (): OverviewReads => ({
   catalog: { state: "loading" }, openDecisions: { state: "loading" }, openBlockers: { state: "loading" },
   landing: { state: "loading" }, workLog: { state: "loading" }, commits: { state: "loading" },
-  board: { state: "loading" }, agentTime: { state: "loading" }, humanTime: { state: "loading" }, reentry: { state: "loading" },
+  board: { state: "loading" }, agentTime: { state: "loading" }, humanTime: { state: "loading" }, tokens: { state: "loading" }, reentry: { state: "loading" },
 });
 
 /** Plan 051: stale decisions (open, >14 days, dormant session) are left out of
@@ -272,6 +275,7 @@ export function ProjectOverview({ projectKey, tabs, expand, now, onBack, onConti
         const events = (await repo.projectHumanTimeEvents(projectKey, 0)).map((e) => ({ tabId: e.tab_id, type: e.type, ts: e.ts }));
         return { ...humanTime(events, until, since), allTimeMs: humanTime(events, until, 0).totalMs };
       }, `humanTime:${range}`),
+      watch("tokens", async () => (await repo.projectTokenTotals(projectKey))[0] ?? null),
       watch("reentry", () => repo.reentryCandidates().then((rows) => rows.filter((r) => r.project_key === projectKey))),
     ];
     return () => {
@@ -295,6 +299,7 @@ export function ProjectOverview({ projectKey, tabs, expand, now, onBack, onConti
     openBlockers: allOpenBlockers.filter(repo.isProjectBlocker), landing: value("landing") ?? null,
     workLog: value("workLog") ?? [], commits: value("commits") ?? [],
     board: value("board"), agentTime: value("agentTime"), humanTime: value("humanTime"),
+    tokens: value("tokens"),
   };
   const choiceReady = reads.openDecisions.state === "ready" && reads.openBlockers.state === "ready";
   const momentumReady = choiceReady && reads.landing.state === "ready" && reads.board.state === "ready";
@@ -570,7 +575,7 @@ export function ProjectOverview({ projectKey, tabs, expand, now, onBack, onConti
         </p>}
 
         {/* Plan 057: time first, with the page-wide range — the work log below can run very long. */}
-        <div className="mt-5 grid grid-cols-1 gap-4 rounded-lg border border-info-500/40 bg-info-500/5 p-4 lg:grid-cols-2">
+        <div className="mt-5 grid grid-cols-1 gap-4 rounded-lg border border-info-500/40 bg-info-500/5 p-4 lg:grid-cols-3">
           <section>
             <div className="flex h-6 items-center justify-between">
               <h3 className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">Your time</h3>
@@ -619,6 +624,25 @@ export function ProjectOverview({ projectKey, tabs, expand, now, onBack, onConti
               </p>
             ) : (
               <p className="mt-2 text-xs text-zinc-600">Hidden — no lifecycle observations yet.</p>
+            )}
+          </section>
+          <section>
+            <div className="flex h-6 items-center">
+              <h3 className="text-[10px] font-semibold tracking-wide text-zinc-500 uppercase">Total tokens</h3>
+            </div>
+            {reads.tokens.state !== "ready" ? <ReadStatus read={reads.tokens} label="token totals" /> : data.tokens ? (
+              <p className="mt-2 text-xs text-zinc-300">
+                <span className="text-base font-semibold text-zinc-100">{formatTokens(totalTokens(data.tokens))}</span>
+                {" "}across {data.tokens.sessions} session{data.tokens.sessions === 1 ? "" : "s"} since{" "}
+                {new Date(data.tokens.since).toLocaleDateString()}
+                <span className="block text-[11px] text-zinc-500 tabular-nums">
+                  {formatTokens(data.tokens.fresh)} fresh input · {formatTokens(data.tokens.cache_read)} cache read ·{" "}
+                  {formatTokens(data.tokens.cache_write)} cache write · {formatTokens(data.tokens.output)} output
+                </span>
+                <span className="block text-[11px] text-zinc-600">Recorded Claude and Codex sessions only. Not dollars.</span>
+              </p>
+            ) : (
+              <p className="mt-2 text-xs text-zinc-600">No token usage recorded.</p>
             )}
           </section>
         </div>

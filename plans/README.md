@@ -41,8 +41,12 @@ verification.
 
 ## Execution order & status
 
-[Plan 069](069-uptime-hygiene.md) is **Phase 69 — BUILT 2026-11-15, awaiting
-`PHASE 69 ACCEPTED`** (approved 2026-11-15; planned at `03b2063`). Transcript tailers stop
+[Plan 071](071-total-tokens.md) is **Phase 71 — ACCEPTED 2026-12-24**. Raw token
+totals over every recorded Claude and Codex session, per project root folder, on
+Home and Project Overview. No schema change.
+
+[Plan 069](069-uptime-hygiene.md) is **Phase 69 — ACCEPTED 2026-12-07**
+(approved 2026-11-15; planned at `03b2063`). Transcript tailers stop
 holding files open and stop when quiet, killed shells are reaped, new
 `hook:PostToolUse` payloads are stored capped (525 MB to 29 MB over 14 measured
 days), and CI runs the production build. No schema change.

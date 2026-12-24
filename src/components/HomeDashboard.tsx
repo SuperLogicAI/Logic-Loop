@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import * as repo from "../lib/repo";
 import { describeDelta, type Delta } from "../lib/delta";
 import { loadTabDelta } from "../lib/tabDelta";
-import { addSpend, addSubagentStates, spendSummary, subagentLabel, subagentState, type SpendSummary, type SubagentState, type UsageThread } from "../lib/spend";
-import { SpendLine, spendTitle } from "./SpendMeter";
+import { addSpend, addSubagentStates, spendSummary, subagentLabel, subagentState, totalTokens, type ProjectTokens, type SpendSummary, type SubagentState, type UsageThread } from "../lib/spend";
+import { SpendLine, spendTitle, tokensTitle } from "./SpendMeter";
+import { formatTokens } from "../lib/contextMeter";
 import {
   buildProjectCards,
   projectDisplayName,
@@ -100,6 +101,23 @@ export function HomeDashboard({
       cancelled = true;
     };
   }, []);
+
+  // Plan 071: raw tokens over every recorded session. Once per Home visit, never
+  // on spendRefresh: that fires up to once a second and this reads the whole table.
+  const [tokensByProject, setTokensByProject] = useState<Map<string, ProjectTokens>>(new Map());
+  useEffect(() => {
+    let cancelled = false;
+    void repo
+      .projectTokenTotals()
+      .then((rows) => {
+        if (!cancelled) setTokensByProject(new Map(rows.map((r) => [r.project_key, r])));
+      })
+      .catch(() => undefined); // fail open: no totals
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const allTokens = [...tokensByProject.values()].reduce((sum, t) => sum + totalTokens(t), 0);
 
   // Plan 050 Part C: since-you-left per live, session-bound tab. Re-read only
   // when the set of such tabs changes, not on every agent-state tick.
@@ -234,6 +252,7 @@ export function HomeDashboard({
               {projectCount} project{projectCount === 1 ? "" : "s"}
               {workingProjectCount > 0 ? ` · ${workingProjectCount} with agents working` : ""}
               {decisionProjectCount > 0 ? ` · ${decisionTotal} open decisions across ${decisionProjectCount} project${decisionProjectCount === 1 ? "" : "s"}` : ""}
+              {allTokens > 0 && <span title="All recorded Claude and Codex sessions, cache reads included. Not dollars."> · {formatTokens(allTokens)} total tokens</span>}
             </span>
           )}
           <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -325,6 +344,7 @@ export function HomeDashboard({
               subagents={subagentLabel(subagentsByProject.get(card.projectKey))}
               spend={spendByProject.get(card.projectKey) ?? null}
               usageThreads={usageThreads}
+              tokens={tokensByProject.get(card.projectKey) ?? null}
               now={now}
               sinceLeft={instancesByProject.get(card.projectKey) ?? []}
               onOpenTab={onContinue}
@@ -360,6 +380,7 @@ function ProjectCard({
   subagents,
   spend,
   usageThreads,
+  tokens,
   now,
   sinceLeft,
   onOpenTab,
@@ -371,6 +392,7 @@ function ProjectCard({
   subagents: string | null;
   spend: SpendSummary | null;
   usageThreads: UsageThread[];
+  tokens: ProjectTokens | null;
   now: number;
   sinceLeft: SinceLeftInstance[];
   onOpenTab: (tabId: string) => void;
@@ -407,6 +429,11 @@ function ProjectCard({
       {spend && (
         <p className="mt-1 text-[11px] text-zinc-500 tabular-nums" title={spendTitle(spend, usageThreads, now)}>
           <SpendLine s={spend} />
+        </p>
+      )}
+      {tokens && (
+        <p className="mt-1 text-[11px] text-zinc-500 tabular-nums" title={tokensTitle(tokens)}>
+          {formatTokens(totalTokens(tokens))} tokens · {tokens.sessions} session{tokens.sessions === 1 ? "" : "s"}
         </p>
       )}
       {sinceLeft.length > 0 && (

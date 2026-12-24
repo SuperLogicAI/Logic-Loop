@@ -7422,3 +7422,33 @@ Known limits seen in that data, not changed here:
   state, so the red dot never appeared for Claude.
 - Claude's built-in `web-fetch` subagent sent no start or stop hook, so the
   subagent badge misses it.
+
+### Phase 71: total tokens per project (2026-12-15)
+
+Automated: `cargo test --lib` runs `PROJECT_TOKENS_SQL` on a fixture (repeated
+snapshots count once, child threads and rows without a tab count, subfolder
+projects stay separate). `npm run context-meter:check` covers the billions format.
+
+Manual, installed app after `npm run reinstall`:
+
+- [x] Home header shows a total, and a project with closed Claude or Codex
+  sessions shows `N tokens · N sessions` on its card.
+- [x] That project's Overview shows the same total with its split and start date.
+- [x] A project that only used another agent shows no token line on Home and
+  "No token usage recorded." in Overview.
+- [x] With agents working and Home open, CPU stays near its usual level.
+
+**Passed 2026-12-24 HST** on the installed app using Computer Use and
+read-only SQLite checks. Home showed 11.7B total tokens. The SLA Cowork
+card showed `352.9M tokens · 21 sessions`, including seven closed Codex
+sessions. Overview matched and showed a start date of 2026-10-14, with
+1.1M fresh input, 340.4M cache read, 9.2M cache write and 2.2M output.
+The figures matched the latest recorded snapshots after rounding.
+
+The OpenCode-only `oc-spike` project had four sessions and no usage rows.
+Home omitted the token line and Overview showed "No token usage recorded."
+
+With Home open and one agent working, five three-second `top` samples of
+the app process read 2.7%, 22.3%, 6.6%, 5.2% and 3.9%. The spike subsided
+within one sample. This short run was within the 0–24% range recorded on
+2026-12-07 under a different tab load.
