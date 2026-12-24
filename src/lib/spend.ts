@@ -98,6 +98,22 @@ export interface UsageRow {
   output: number;
 }
 
+/** Plan 071: raw tokens over a project's recorded sessions, not effort units.
+ * The four counts don't overlap. */
+export interface ProjectTokens {
+  project_key: string;
+  sessions: number;
+  since: number;
+  fresh: number;
+  cache_read: number;
+  cache_write: number;
+  output: number;
+}
+
+export function totalTokens(t: ProjectTokens): number {
+  return t.fresh + t.cache_read + t.cache_write + t.output;
+}
+
 /** Per-thread coverage from the usage reader (`usage://thread`). */
 export interface UsageThread {
   agent: string;

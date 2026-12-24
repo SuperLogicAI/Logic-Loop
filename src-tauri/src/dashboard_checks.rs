@@ -172,3 +172,33 @@ fn tool_events_read_is_bounded_by_time() {
         );
     });
 }
+
+#[test]
+fn project_tokens_count_each_response_once_per_project() {
+    tauri::async_runtime::block_on(async {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE usage_records (id INTEGER PRIMARY KEY, agent TEXT, root_session_id TEXT, thread_id TEXT,
+            response_id TEXT, tab_id TEXT, project_key TEXT, source_ts INTEGER, source_path TEXT, source_offset INTEGER,
+            input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER);
+          INSERT INTO usage_records VALUES
+            (1,'claude','s1','s1','r1','t','/p',10,'a',0, 100,70,20,1),
+            (2,'claude','s1','s1','r1','t','/p',10,'a',9, 100,70,20,5),
+            (3,'claude','s1','agent-x','r2','t','/p',11,'b',0, 30,0,0,2),
+            (4,'codex','s2','s2','r1',NULL,'/p',12,'c',0, 8,3,0,4),
+            (5,'claude','s3','s3','r3','t','/p/sub',5,'d',0, 1000,0,0,1000),
+            (6,'claude','s4','s4','r4','t',NULL,1,'e',0, 1000,0,0,1000);")
+          .execute(&mut db).await.unwrap();
+        let sql = repo_sql("PROJECT_TOKENS_SQL", '`');
+        let row = |r: &sqlx::sqlite::SqliteRow| {
+            let n = |c: &str| r.get::<i64, _>(c);
+            (r.get::<String, _>("project_key"), [n("sessions"), n("since"), n("fresh"), n("cache_read"), n("cache_write"), n("output")])
+        };
+        let one = sqlx::query(&sql).bind("/p").fetch_all(&mut db).await.unwrap();
+        let expected = ("/p".to_string(), [2, 10, 45, 73, 20, 11]);
+        assert_eq!(one.iter().map(row).collect::<Vec<_>>(), vec![expected.clone()]);
+        let mut all: Vec<_> = sqlx::query(&sql).bind(None::<String>).fetch_all(&mut db).await.unwrap().iter().map(row).collect();
+        all.sort();
+        assert_eq!(all, vec![expected, ("/p/sub".to_string(), [1, 5, 1000, 0, 0, 1000])]);
+        assert!(sqlx::query(&sql).bind("/none").fetch_all(&mut db).await.unwrap().is_empty());
+    });
+}
